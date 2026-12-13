@@ -1,0 +1,40 @@
+# Data - NEVER commit dataset (too large, not yours to redistribute)
+data/cbis-ddsm/
+*.zip
+
+# Model checkpoints - large binary files
+outputs/models/*/best_model.pt
+outputs/models/*/*.pt
+*.pt
+*.pth
+
+# Training logs
+outputs/models/*/logs/
+__pycache__/
+*.pyc
+
+# Virtual environment
+venv/
+env/
+.venv/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# Kaggle credentials - NEVER commit
+.kaggle/
+kaggle.json
+
+# Temporary files
+*.tmp
+*.temp
