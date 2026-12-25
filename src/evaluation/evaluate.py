@@ -222,7 +222,7 @@ def main(args):
     print(f"Device: {device}")
 
     # Load model
-    checkpoint = torch.load(args.model_path, map_location=device)
+    checkpoint = torch.load(args.model_path, map_location=device, weights_only=False)
     config = checkpoint.get('config', {})
 
     model = get_model(
@@ -296,11 +296,11 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model_path", type=str, required=True)
-    parser.add_argument("--split_file", type=str, default="../splits/patient_splits.csv")
-    parser.add_argument("--data_root", type=str, default="../data/cbis-ddsm")
+    parser.add_argument("--split_file", type=str, default="splits/patient_splits.csv")
+    parser.add_argument("--data_root", type=str, default="data/cbis-ddsm")
     parser.add_argument("--img_size", type=int, default=224)
     parser.add_argument("--batch_size", type=int, default=32)
-    parser.add_argument("--num_workers", type=int, default=4)
-    parser.add_argument("--output_dir", type=str, default="../outputs/figures/evaluation")
+    parser.add_argument("--num_workers", type=int, default=0)
+    parser.add_argument("--output_dir", type=str, default="outputs/figures/evaluation")
     args = parser.parse_args()
     main(args)

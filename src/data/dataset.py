@@ -1,225 +1,137 @@
-"""
-CBIS-DDSM Dataset class for PyTorch.
-Handles patient-level splits, image loading, and transforms.
-"""
-import os
 from pathlib import Path
-from typing import Tuple, Optional, Callable
+from typing import Callable, Optional, Tuple
 
-import pandas as pd
-import numpy as np
-import torch
-from torch.utils.data import Dataset, DataLoader
-import cv2
-from PIL import Image
 import albumentations as A
+import cv2
+import numpy as np
+import pandas as pd
+import torch
 from albumentations.pytorch import ToTensorV2
+from torch.utils.data import DataLoader, Dataset
+
+ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_SPLIT_FILE = ROOT / "splits" / "patient_splits.csv"
+DEFAULT_DATA_ROOT = ROOT / "data" / "cbis-ddsm"
+
+IMAGENET_MEAN = [0.485, 0.456, 0.406]
+IMAGENET_STD = [0.229, 0.224, 0.225]
 
 
 class CBISDDSMDataset(Dataset):
-    """PyTorch Dataset for CBIS-DDSM mammograms."""
+    """One item = one cropped lesion image, its label (0 benign / 1 malignant), and its path."""
 
     def __init__(
         self,
-        split_file: str,
-        data_root: str,
+        split_file=DEFAULT_SPLIT_FILE,
+        data_root=DEFAULT_DATA_ROOT,
         split: str = "train",
         transform: Optional[Callable] = None,
         target_size: Tuple[int, int] = (224, 224),
-        pathology_mapping: Optional[dict] = None,
+        image_col: str = "image_path",
     ):
-        """
-        Args:
-            split_file: Path to patient_splits.csv (patient_id, split)
-            data_root: Root directory containing images (jpeg or dicom folders)
-            split: One of 'train', 'val', 'test'
-            transform: Albumentations transform pipeline
-            target_size: (H, W) for resizing
-            pathology_mapping: Dict mapping pathology strings to class indices
-        """
+        assert split in ("train", "val", "test"), f"Unknown split: {split}"
         self.split = split
         self.target_size = target_size
         self.data_root = Path(data_root)
+        self.image_col = image_col
 
-        # Default pathology mapping (binary: benign=0, malignant=1)
-        self.pathology_mapping = pathology_mapping or {
-            "BENIGN": 0,
-            "BENIGN_WITHOUT_CALLBACK": 0,
-            "MALIGNANT": 1,
-        }
-
-        # Load split file
+        # patient_splits.csv decides which patients belong to this split
         split_df = pd.read_csv(split_file)
-        patient_col = [c for c in split_df.columns if 'patient' in c.lower()][0]
-        self.patient_ids = split_df[split_df['split'] == split][patient_col].unique()
+        patient_ids = set(split_df.loc[split_df["split"] == split, "patient_id"])
 
-        # Load full annotated data to get image paths and labels
-        full_file = Path(split_file).parent / "full_annotated.csv"
-        if full_file.exists():
-            self.full_df = pd.read_csv(full_file)
-        else:
-            # Fallback: try to find CSV files
-            csv_dir = Path(data_root).parent / "csv"
-            self.full_df = self._load_and_combine_csvs(csv_dir)
+        # full_annotated.csv (same folder) holds image paths and labels
+        full = pd.read_csv(Path(split_file).parent / "full_annotated.csv")
+        self.df = full[full["patient_id"].isin(patient_ids)].reset_index(drop=True)
 
-        # Filter to this split's patients
-        patient_col = [c for c in self.full_df.columns if 'patient' in c.lower()][0]
-        self.df = self.full_df[self.full_df[patient_col].isin(self.patient_ids)].copy().reset_index(drop=True)
-
-        print(f"[{split}] Dataset: {len(self.df)} samples from {len(self.patient_ids)} patients")
-
-        # Setup transforms
         self.transform = transform or self._default_transforms()
-
-    def _load_and_combine_csvs(self, csv_dir):
-        """Fallback: load CSVs directly."""
-        files = [
-            'mass_case_description_train_set.csv',
-            'mass_case_description_test_set.csv',
-            'calc_case_description_train_set.csv',
-            'calc_case_description_test_set.csv',
-        ]
-        dfs = []
-        for f in files:
-            fpath = csv_dir / f
-            if fpath.exists():
-                df = pd.read_csv(fpath)
-                df['abnormality_type'] = 'mass' if 'mass' in f else 'calcification'
-                dfs.append(df)
-        return pd.concat(dfs, ignore_index=True) if dfs else pd.DataFrame()
+        print(f"[{split}] {len(self.df)} images from {len(patient_ids)} patients "
+              f"({self.df['label'].mean():.1%} malignant)")
 
     def _default_transforms(self):
-        """Default transforms for train/val/test."""
+        h, w = self.target_size
         if self.split == "train":
             return A.Compose([
-                A.Resize(self.target_size[0], self.target_size[1]),
+                A.Resize(h, w),
                 A.HorizontalFlip(p=0.5),
-                A.RandomRotate90(p=0.3),
-                A.ShiftScaleRotate(shift_limit=0.05, scale_limit=0.1, rotate_limit=15, p=0.5),
+                A.Affine(scale=(0.9, 1.1), translate_percent=(-0.05, 0.05),
+                         rotate=(-15, 15), p=0.5),
                 A.RandomBrightnessContrast(brightness_limit=0.2, contrast_limit=0.2, p=0.3),
-                A.GaussNoise(var_limit=(10, 50), p=0.2),
-                A.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+                A.GaussNoise(std_range=(0.02, 0.08), p=0.2),
+                A.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
                 ToTensorV2(),
             ])
-        else:
-            return A.Compose([
-                A.Resize(self.target_size[0], self.target_size[1]),
-                A.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
-                ToTensorV2(),
-            ])
+        # validation / test: no random augmentation
+        return A.Compose([
+            A.Resize(h, w),
+            A.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
+            ToTensorV2(),
+        ])
 
-    def _load_image(self, img_path: str) -> np.ndarray:
-        """Load image from various formats (jpeg, png, dicom)."""
-        full_path = self.data_root / img_path
-
-        # Try different extensions if file not found
-        if not full_path.exists():
-            for ext in ['.jpg', '.jpeg', '.png', '.dcm', '.dicom']:
-                alt_path = full_path.with_suffix(ext)
-                if alt_path.exists():
-                    full_path = alt_path
-                    break
-
-        if not full_path.exists():
-            # Try searching in jpeg/ and dicom/ subdirs
-            for subdir in ['jpeg', 'dicom', 'images']:
-                alt_path = self.data_root / subdir / img_path
-                if alt_path.exists():
-                    full_path = alt_path
-                    break
-                for ext in ['.jpg', '.jpeg', '.png', '.dcm']:
-                    alt_path2 = alt_path.with_suffix(ext)
-                    if alt_path2.exists():
-                        full_path = alt_path2
-                        break
-
-        if not full_path.exists():
-            raise FileNotFoundError(f"Image not found: {img_path} (searched in {self.data_root})")
-
-        # Load based on extension
-        suffix = full_path.suffix.lower()
-        if suffix in ['.dcm', '.dicom']:
-            import pydicom
-            dcm = pydicom.dcmread(str(full_path))
-            img = dcm.pixel_array.astype(np.float32)
-            # Normalize DICOM to 0-255
-            if img.max() > 255:
-                img = (img / img.max() * 255).astype(np.uint8)
-        else:
-            img = cv2.imread(str(full_path), cv2.IMREAD_GRAYSCALE)
-            if img is None:
-                img = np.array(Image.open(full_path).convert('L'))
-
-        # Ensure 3-channel for pretrained models
-        if len(img.shape) == 2:
-            img = np.stack([img] * 3, axis=-1)
-        elif img.shape[2] == 4:
-            img = img[:, :, :3]
-
-        return img
+    def _load_image(self, rel_path: str) -> np.ndarray:
+        full_path = self.data_root / rel_path
+        img = cv2.imread(str(full_path), cv2.IMREAD_GRAYSCALE)
+        if img is None:
+            raise FileNotFoundError(f"Could not read image: {full_path}")
+        return np.stack([img] * 3, axis=-1)   # pretrained models expect 3 channels
 
     def __len__(self):
         return len(self.df)
 
     def __getitem__(self, idx):
         row = self.df.iloc[idx]
-
-        # Find image path column
-        path_cols = [c for c in self.df.columns if any(k in c.lower() for k in ['path', 'image', 'file', 'dcm', 'jpg'])]
-        if not path_cols:
-            raise ValueError("No image path column found in dataframe")
-        img_path = row[path_cols[0]]
-
-        # Load image
-        image = self._load_image(img_path)
-
-        # Apply transforms
-        augmented = self.transform(image=image)
-        image_tensor = augmented['image']
-
-        # Get label
-        if 'pathology' in row:
-            label_str = str(row['pathology']).upper().strip()
-            label = self.pathology_mapping.get(label_str, 0)
-        else:
-            label = 0  # Default
-
-        return image_tensor, torch.tensor(label, dtype=torch.long), img_path
+        rel_path = row[self.image_col]
+        image = self._load_image(rel_path)
+        image = self.transform(image=image)["image"]
+        label = torch.tensor(int(row["label"]), dtype=torch.long)
+        return image, label, rel_path
 
 
 def get_dataloaders(
-    split_file: str,
-    data_root: str,
+    split_file=DEFAULT_SPLIT_FILE,
+    data_root=DEFAULT_DATA_ROOT,
     batch_size: int = 32,
-    num_workers: int = 4,
+    num_workers: int = 0,
     target_size: Tuple[int, int] = (224, 224),
-) -> Tuple[DataLoader, DataLoader, DataLoader]:
-    """Create train/val/test dataloaders."""
-    train_ds = CBISDDSMDataset(split_file, data_root, split="train", target_size=target_size)
-    val_ds = CBISDDSMDataset(split_file, data_root, split="val", target_size=target_size)
-    test_ds = CBISDDSMDataset(split_file, data_root, split="test", target_size=target_size)
+):
+    """Create train / val / test dataloaders."""
+    pin = torch.cuda.is_available()
+    train_ds = CBISDDSMDataset(split_file, data_root, "train", target_size=target_size)
+    val_ds = CBISDDSMDataset(split_file, data_root, "val", target_size=target_size)
+    test_ds = CBISDDSMDataset(split_file, data_root, "test", target_size=target_size)
 
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=num_workers, pin_memory=True)
-    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=num_workers, pin_memory=True)
-    test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False, num_workers=num_workers, pin_memory=True)
-
-    return train_loader, val_loader, test_loader
+    kw = dict(batch_size=batch_size, num_workers=num_workers, pin_memory=pin)
+    return (
+        DataLoader(train_ds, shuffle=True, **kw),
+        DataLoader(val_ds, shuffle=False, **kw),
+        DataLoader(test_ds, shuffle=False, **kw),
+    )
 
 
 if __name__ == "__main__":
-    # Quick test
-    split_file = "../splits/patient_splits.csv"
-    data_root = "../data/cbis-ddsm"
+    # Smoke test: load one batch, print its shape, and save a picture to check by eye.
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
 
-    if Path(split_file).exists():
-        train_loader, val_loader, test_loader = get_dataloaders(split_file, data_root, batch_size=4)
-        print(f"\nTrain batches: {len(train_loader)}")
-        print(f"Val batches: {len(val_loader)}")
-        print(f"Test batches: {len(test_loader)}")
+    train_loader, val_loader, test_loader = get_dataloaders(batch_size=8, num_workers=0)
+    print(f"\nBatches -> train: {len(train_loader)}, val: {len(val_loader)}, test: {len(test_loader)}")
 
-        # Test one batch
-        for images, labels, paths in train_loader:
-            print(f"Batch shape: {images.shape}, Labels: {labels}")
-            break
-    else:
-        print("Run create_splits.py first!")
+    images, labels, paths = next(iter(train_loader))
+    print(f"Batch shape: {tuple(images.shape)}   (expected: (8, 3, 224, 224))")
+    print(f"Labels: {labels.tolist()}")
+    print(f"Pixel range after normalization: {images.min():.2f} to {images.max():.2f}")
+
+    mean = torch.tensor(IMAGENET_MEAN).view(1, 3, 1, 1)
+    std = torch.tensor(IMAGENET_STD).view(1, 3, 1, 1)
+    shown = (images * std + mean).clamp(0, 1)
+
+    out = ROOT / "outputs" / "figures" / "sample_batch.png"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig, axes = plt.subplots(2, 4, figsize=(10, 5))
+    for ax, img, lab in zip(axes.ravel(), shown, labels):
+        ax.imshow(img.permute(1, 2, 0).numpy())
+        ax.set_title("malignant" if lab.item() == 1 else "benign")
+        ax.axis("off")
+    plt.tight_layout()
+    plt.savefig(out, dpi=120)
+    print(f"\nSaved a picture of this batch to: {out}")

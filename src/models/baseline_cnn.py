@@ -125,7 +125,9 @@ class TransferLearningModel(nn.Module):
 def get_model(model_type: str = "transfer", **kwargs) -> nn.Module:
     """Factory function to get model by type."""
     if model_type == "simple":
-        return SimpleCNN(**kwargs)
+        # SimpleCNN only accepts these two options (ignore backbone/pretrained/etc.)
+        return SimpleCNN(num_classes=kwargs.get("num_classes", 2),
+                         dropout=kwargs.get("dropout", 0.3))
     elif model_type == "transfer":
         return TransferLearningModel(**kwargs)
     else:

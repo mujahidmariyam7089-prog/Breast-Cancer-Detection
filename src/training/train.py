@@ -219,8 +219,8 @@ def main(args):
                 'epoch': epoch,
                 'model_state_dict': model.state_dict(),
                 'optimizer_state_dict': optimizer.state_dict(),
-                'val_auc': val_auc,
-                'val_acc': val_acc,
+                'val_auc': float(val_auc),
+                'val_acc': float(val_acc),
                 'config': config,
             }, output_dir / "best_model.pt")
             print(f"  ✅ Saved best model (AUC={val_auc:.4f})")
@@ -234,7 +234,7 @@ def main(args):
 
     # Final evaluation on test set
     print("\n📊 Final evaluation on test set...")
-    checkpoint = torch.load(output_dir / "best_model.pt", map_location=device)
+    checkpoint = torch.load(output_dir / "best_model.pt", map_location=device, weights_only=False)
     model.load_state_dict(checkpoint['model_state_dict'])
     test_loss, test_acc, test_bal_acc, test_auc = validate(model, test_loader, criterion, device)
 
@@ -259,8 +259,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train CBIS-DDSM model")
 
     # Data
-    parser.add_argument("--split_file", type=str, default="../splits/patient_splits.csv")
-    parser.add_argument("--data_root", type=str, default="../data/cbis-ddsm")
+    parser.add_argument("--split_file", type=str, default="splits/patient_splits.csv")
+    parser.add_argument("--data_root", type=str, default="data/cbis-ddsm")
     parser.add_argument("--img_size", type=int, default=224)
 
     # Model
@@ -280,10 +280,10 @@ if __name__ == "__main__":
     parser.add_argument("--label_smoothing", type=float, default=0.1)
     parser.add_argument("--t0", type=int, default=10)
     parser.add_argument("--patience", type=int, default=15)
-    parser.add_argument("--num_workers", type=int, default=4)
+    parser.add_argument("--num_workers", type=int, default=0)
 
     # Output
-    parser.add_argument("--output_dir", type=str, default="../outputs/models")
+    parser.add_argument("--output_dir", type=str, default="outputs/models")
 
     args = parser.parse_args()
     main(args)
