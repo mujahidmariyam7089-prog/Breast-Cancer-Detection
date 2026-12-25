@@ -135,7 +135,7 @@ Heatmaps are coarse (7 × 7 resolution) and show where the model's evidence came
 
 ## Setup
 
-**Requirements:** Python 3.10 or newer. This project uses **PyTorch** (not TensorFlow). It was developed on Python 3.14 (local, CPU) and run on Python 3.13 (Kaggle GPU). A CUDA GPU is optional but strongly recommended for the pretrained models.
+**Requirements:** Python 3.10 or newer. This project uses **PyTorch**. It was developed on Python 3.14 (local, CPU) and run on Python 3.13 (Kaggle GPU). A CUDA GPU is optional but strongly recommended for the pretrained models.
 
 Commands below are for Windows PowerShell and use the `py` launcher; on Linux/macOS use `python`.
 
@@ -224,8 +224,3 @@ On a CPU, the small CNN takes about a minute per epoch; the pretrained models ar
 - **Kaggle mirror:** `awsaf49/cbis-ddsm-breast-cancer-image-dataset`.
 - **Libraries:** PyTorch, timm (pretrained backbones), albumentations, scikit-learn, pytorch-grad-cam.
 
-## License
-
-- **Code:** MIT License (add a `LICENSE` file to the repository).
-- **Dataset:** CBIS-DDSM follows its own license (TCIA / NCI).
-- **Pretrained weights:** follow the licenses of their respective sources (via timm).
