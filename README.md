@@ -140,7 +140,7 @@ Heatmaps are coarse (7 × 7 resolution) and show where the model's evidence came
 Commands below are for Windows PowerShell and use the `py` launcher; on Linux/macOS use `python`.
 
 ```powershell
-git clone <your-repo-url>
+git clone <https://github.com/mujahidmariyam7089-prog/Breast-Cancer-Detection.git>
 cd cbis-ddsm-breast-cancer
 
 py -m venv venv
