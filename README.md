@@ -243,8 +243,3 @@ On a CPU, the small CNN takes about a minute per epoch; the pretrained models ar
 - **Kaggle mirror:** `awsaf49/cbis-ddsm-breast-cancer-image-dataset`.
 - **Libraries:** PyTorch, timm (pretrained backbones), albumentations, scikit-learn, pytorch-grad-cam.
 
-## License
-
-- **Code:** MIT License (add a `LICENSE` file to the repository).
-- **Dataset:** CBIS-DDSM follows its own license (TCIA / NCI).
-- **Pretrained weights:** follow the licenses of their respective sources (via timm).
