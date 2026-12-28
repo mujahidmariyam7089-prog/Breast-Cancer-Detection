@@ -2,7 +2,8 @@
 
 A PyTorch pipeline that classifies cropped mammogram lesion images as **benign or malignant**, using the CBIS-DDSM dataset. It uses patient-level data splits to prevent leakage, compares a from-scratch CNN with ImageNet-pretrained models, and evaluates with clinically oriented metrics (ROC-AUC, sensitivity and specificity at validation-chosen thresholds, patient-level confidence intervals) and Grad-CAM heatmaps.
 
-> **Status: research prototype. Not for clinical use.**
+> **Status: research prototype. Not for clinical use.**  
+> **Live Demo:** [breast-cancer-detection-nwyds6ng2zrx7g25dadz3v.streamlit.app](https://breast-cancer-detection-nwyds6ng2zrx7g25dadz3v.streamlit.app/) (Upload Crop & Operating Thresholds tabs work immediately using the `v1.0.0` release weights)
 
 ## Preview
 
