@@ -154,7 +154,7 @@ header[data-testid="stHeader"] {
 
 .block-container {
   max-width: 1120px;
-  padding-top: 2.4rem;
+  padding-top: 3.6rem;
   padding-bottom: 4rem;
 }
 

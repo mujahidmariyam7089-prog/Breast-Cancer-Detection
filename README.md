@@ -4,6 +4,18 @@ A PyTorch pipeline that classifies cropped mammogram lesion images as **benign o
 
 > **Status: research prototype. Not for clinical use.**
 
+## Preview
+
+### Interactive Web App (`app.py`)
+An editorial Streamlit interface for inspecting cropped mammogram lesions, adjusting validation-chosen thresholds, and viewing averaged Grad-CAM overlays across the 3-seed EfficientNet-B0 ensemble.
+
+![Streamlit App Screenshot](docs/assets/app_screenshot.png)
+
+### Grad-CAM Explainability Grid (held-out test set)
+Three randomly selected test images per outcome group (true positive, true negative, false negative, false positive) from the first EfficientNet-B0 model.
+
+![Grad-CAM Grid](docs/assets/gradcam_grid.png)
+
 ## Summary of results
 
 Final model: an **ensemble of three EfficientNet-B0 networks** (same settings, different random seeds) that averages their predictions, each also averaged with a horizontally flipped copy of the image. It was chosen on validation data.
@@ -217,6 +229,13 @@ On first launch on a fresh clone (or Streamlit Community Cloud), `app.py` automa
 
 - **Upload Mammogram Crop** and **Threshold & ROC Explorer** work immediately with just the downloaded release assets.
 - **Test Set Explorer** additionally requires the CBIS-DDSM image folder (`data/cbis-ddsm/`).
+
+### Deploy on Streamlit Community Cloud (free)
+
+1. Go to [share.streamlit.io](https://share.streamlit.io), sign in with GitHub, and click **New app**.
+2. Select repository **`mujahidmariyam7089-prog/Breast-Cancer-Detection`**, branch **`main`**, main file path **`app.py`**.
+3. Click **Deploy** (`packages.txt` installs `libgl1` and `libglib2.0-0` for OpenCV/Grad-CAM on Linux, and `app.py` auto-downloads the ~54 MB `v1.0.0` weights on first boot).
+4. Once live, paste the `https://*.streamlit.app` URL into your GitHub **About → Website** field and CV.
 
 > Research prototype only — analyzes cropped mammogram X-ray images, not for clinical use.
 
