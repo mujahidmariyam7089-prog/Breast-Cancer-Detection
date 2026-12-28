@@ -123,8 +123,10 @@ def main(args):
     model.load_state_dict(ckpt["model_state_dict"])
     print(f"Loaded {cfg.get('backbone')} from epoch {ckpt.get('epoch', 0) + 1}")
 
-    val_ds = CBISDDSMDataset(args.split_file, args.data_root, "val")
-    test_ds = CBISDDSMDataset(args.split_file, args.data_root, "test")
+    mode = cfg.get("resize_mode", "stretch")
+    print(f"Resize mode: {mode}")
+    val_ds = CBISDDSMDataset(args.split_file, args.data_root, "val", resize_mode=mode)
+    test_ds = CBISDDSMDataset(args.split_file, args.data_root, "test", resize_mode=mode)
     pv, yv = predict(model, val_ds, device)
     pt, yt = predict(model, test_ds, device)
     test_patients = test_ds.df["patient_id"].values

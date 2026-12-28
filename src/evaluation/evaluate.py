@@ -244,6 +244,7 @@ def main(args):
         batch_size=args.batch_size,
         num_workers=args.num_workers,
         target_size=(args.img_size, args.img_size),
+        resize_mode=config.get("resize_mode", "stretch"),
     )
 
     # Evaluate

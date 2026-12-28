@@ -1,3 +1,9 @@
+"""
+Stage 4a: PyTorch Dataset for CBIS-DDSM cropped lesion images.
+
+Save as:  src/data/dataset.py   (replaces the old version)
+Smoke test from the project root:  py src/data/dataset.py
+"""
 from pathlib import Path
 from typing import Callable, Optional, Tuple
 
@@ -28,8 +34,11 @@ class CBISDDSMDataset(Dataset):
         transform: Optional[Callable] = None,
         target_size: Tuple[int, int] = (224, 224),
         image_col: str = "image_path",
+        resize_mode: str = "stretch",
     ):
         assert split in ("train", "val", "test"), f"Unknown split: {split}"
+        assert resize_mode in ("stretch", "pad"), f"Unknown resize_mode: {resize_mode}"
+        self.resize_mode = resize_mode
         self.split = split
         self.target_size = target_size
         self.data_root = Path(data_root)
@@ -47,11 +56,18 @@ class CBISDDSMDataset(Dataset):
         print(f"[{split}] {len(self.df)} images from {len(patient_ids)} patients "
               f"({self.df['label'].mean():.1%} malignant)")
 
-    def _default_transforms(self):
+    def _resize_steps(self):
+        """'stretch': squash to a square. 'pad': keep aspect ratio, pad with black to a square."""
         h, w = self.target_size
+        if self.resize_mode == "pad":
+            return [A.LongestMaxSize(max_size=max(h, w)),
+                    A.PadIfNeeded(min_height=h, min_width=w, border_mode=cv2.BORDER_CONSTANT, fill=0)]
+        return [A.Resize(h, w)]
+
+    def _default_transforms(self):
         if self.split == "train":
             return A.Compose([
-                A.Resize(h, w),
+                *self._resize_steps(),
                 A.HorizontalFlip(p=0.5),
                 A.Affine(scale=(0.9, 1.1), translate_percent=(-0.05, 0.05),
                          rotate=(-15, 15), p=0.5),
@@ -62,7 +78,7 @@ class CBISDDSMDataset(Dataset):
             ])
         # validation / test: no random augmentation
         return A.Compose([
-            A.Resize(h, w),
+            *self._resize_steps(),
             A.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
             ToTensorV2(),
         ])
@@ -92,12 +108,13 @@ def get_dataloaders(
     batch_size: int = 32,
     num_workers: int = 0,
     target_size: Tuple[int, int] = (224, 224),
+    resize_mode: str = "stretch",
 ):
     """Create train / val / test dataloaders."""
     pin = torch.cuda.is_available()
-    train_ds = CBISDDSMDataset(split_file, data_root, "train", target_size=target_size)
-    val_ds = CBISDDSMDataset(split_file, data_root, "val", target_size=target_size)
-    test_ds = CBISDDSMDataset(split_file, data_root, "test", target_size=target_size)
+    train_ds = CBISDDSMDataset(split_file, data_root, "train", target_size=target_size, resize_mode=resize_mode)
+    val_ds = CBISDDSMDataset(split_file, data_root, "val", target_size=target_size, resize_mode=resize_mode)
+    test_ds = CBISDDSMDataset(split_file, data_root, "test", target_size=target_size, resize_mode=resize_mode)
 
     kw = dict(batch_size=batch_size, num_workers=num_workers, pin_memory=pin)
     return (

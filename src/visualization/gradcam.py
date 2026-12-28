@@ -97,7 +97,7 @@ def main(args):
     model.eval()
     print(f"Loaded {cfg.get('backbone')} from epoch {ckpt.get('epoch', 0) + 1}")
 
-    ds = CBISDDSMDataset(args.split_file, args.data_root, "test")
+    ds = CBISDDSMDataset(args.split_file, args.data_root, "test", resize_mode=cfg.get("resize_mode", "stretch"))
 
     # 1) predictions for the whole test set
     probs, labels = [], []

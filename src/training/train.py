@@ -2,6 +2,7 @@
 Training script with validation, early stopping, and TensorBoard logging.
 """
 import os
+import random
 import argparse
 from pathlib import Path
 import json
@@ -124,14 +125,23 @@ def validate(model, loader, criterion, device):
     return avg_loss, acc, bal_acc, auc
 
 
+def set_seed(seed):
+    """Fix random seeds (weight init, data order, augmentation). Not bit-exact on GPU."""
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+
 def main(args):
+    set_seed(args.seed)
     # Setup
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}")
 
     # Output directory
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    run_name = f"{args.model_type}_{args.backbone}_{timestamp}"
+    run_name = f"{args.model_type}_{args.backbone}_{args.resize_mode}_s{args.seed}_{timestamp}"
     output_dir = Path(args.output_dir) / run_name
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -153,6 +163,7 @@ def main(args):
         batch_size=args.batch_size,
         num_workers=args.num_workers,
         target_size=(args.img_size, args.img_size),
+        resize_mode=args.resize_mode,
     )
 
     # Model
@@ -262,6 +273,8 @@ if __name__ == "__main__":
     parser.add_argument("--split_file", type=str, default="splits/patient_splits.csv")
     parser.add_argument("--data_root", type=str, default="data/cbis-ddsm")
     parser.add_argument("--img_size", type=int, default=224)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--resize_mode", type=str, default="stretch", choices=["stretch", "pad"])
 
     # Model
     parser.add_argument("--model_type", type=str, default="transfer", choices=["simple", "transfer"])
