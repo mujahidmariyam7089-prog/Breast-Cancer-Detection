@@ -205,6 +205,21 @@ Each training run creates its own folder `outputs/models/<model>_<backbone>_<res
 
 On a CPU, the small CNN takes about a minute per epoch; the pretrained models are impractically slow for training without a GPU, but predicting with them (evaluation, ensembling) takes only minutes.
 
+## Interactive Web App
+
+Run the Streamlit app from the project root:
+
+```powershell
+py -m streamlit run app.py
+```
+
+On first launch on a fresh clone (or Streamlit Community Cloud), `app.py` automatically downloads the 3 slimmed EfficientNet-B0 checkpoints and saved ensemble evaluation files (~54 MB total) from the [v1.0.0 GitHub Release](https://github.com/mujahidmariyam7089-prog/Breast-Cancer-Detection/releases/tag/v1.0.0) and verifies their SHA-256 checksums.
+
+- **Upload Mammogram Crop** and **Threshold & ROC Explorer** work immediately with just the downloaded release assets.
+- **Test Set Explorer** additionally requires the CBIS-DDSM image folder (`data/cbis-ddsm/`).
+
+> Research prototype only — analyzes cropped mammogram X-ray images, not for clinical use.
+
 ### Training on a free Kaggle GPU
 
 1. Zip `src/` and `splits/` with **forward-slash paths** (PowerShell's `Compress-Archive` writes backslashes, which Kaggle rejects):

@@ -8,8 +8,10 @@ NOT for clinical diagnosis and NOT capable of detecting cancer from a webcam or 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
+import urllib.request
 from pathlib import Path
 
 import cv2
@@ -39,6 +41,69 @@ DATA_ROOT = ROOT / "data" / "cbis-ddsm"
 FULL_CSV = ROOT / "splits" / "full_annotated.csv"
 ENSEMBLE_PROBS = ROOT / "outputs" / "ensemble" / "ensemble_probs.npz"
 THRESHOLD_JSON = ROOT / "outputs" / "figures" / "threshold_ensemble" / "threshold_results_ensemble.json"
+
+RELEASE_BASE = (
+    "https://github.com/mujahidmariyam7089-prog/Breast-Cancer-Detection/"
+    "releases/download/v1.0.0"
+)
+
+RELEASE_ASSETS = [
+    (
+        "exp_stretch_s1_best_model.pt",
+        "outputs/kaggle_exp/exp_stretch_s1/transfer_efficientnet_b0_stretch_s1_20261228_082531/best_model.pt",
+        "59da58684ac193f70536aa4f0ea93fddf3c9c655b7ce4f3d9912bb250e02dcb4",
+    ),
+    (
+        "exp_stretch_s2_best_model.pt",
+        "outputs/kaggle_exp/exp_stretch_s2/transfer_efficientnet_b0_stretch_s2_20261228_083235/best_model.pt",
+        "a37a243fdadd928e28f892943488436295a4b0a99dbadb05a28211fb52be2f50",
+    ),
+    (
+        "exp_stretch_s3_best_model.pt",
+        "outputs/kaggle_exp/exp_stretch_s3/transfer_efficientnet_b0_stretch_s3_20261228_083545/best_model.pt",
+        "65bd0d1cb6e0b26096eaf0deab905937e78a9a9329631cb2aa326dd5f4398ce3",
+    ),
+    (
+        "ensemble_probs.npz",
+        "outputs/ensemble/ensemble_probs.npz",
+        "a04c43db7b59ad15da863226ec1b081cca432d34c767a53763afc45b9f8547d2",
+    ),
+    (
+        "threshold_results_ensemble.json",
+        "outputs/figures/threshold_ensemble/threshold_results_ensemble.json",
+        "6862759396d4a80c81746462a807490b9de90d89c5804b55c355e4ec29bfcba2",
+    ),
+]
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def ensure_release_assets() -> bool:
+    """Download missing v1.0.0 weights/results from GitHub Releases and verify SHA-256."""
+    missing = [(name, rel, sha) for name, rel, sha in RELEASE_ASSETS if not (ROOT / rel).exists()]
+    if not missing:
+        return True
+    try:
+        with st.spinner(f"Downloading {len(missing)} model file(s) from GitHub Releases (v1.0.0)..."):
+            for name, rel, expected_sha in missing:
+                dest = ROOT / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dest.with_suffix(dest.suffix + ".part")
+                urllib.request.urlretrieve(f"{RELEASE_BASE}/{name}", tmp)
+                if _sha256(tmp) != expected_sha:
+                    tmp.unlink(missing_ok=True)
+                    raise RuntimeError(f"SHA-256 checksum mismatch for {name}")
+                tmp.replace(dest)
+    except Exception as exc:
+        st.error(f"Could not download release assets from GitHub (`v1.0.0`): {exc}")
+        return False
+    return True
 
 DEFAULT_PRESETS = {
     "Sensitivity >= 85% (val)": 0.269,
@@ -267,6 +332,9 @@ def main():
         "This model only analyzes **cropped mammogram X-ray images** (like CBIS-DDSM). "
         "A normal webcam, phone camera, or screen sensor **cannot** detect breast cancer and is intentionally not used as a live diagnostic sensor."
     )
+
+    if not ensure_release_assets():
+        return
 
     models, device = load_ensemble()
     if not models:

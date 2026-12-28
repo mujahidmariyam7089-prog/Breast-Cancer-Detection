@@ -30,3 +30,6 @@ kaggle>=1.5
 # Notebooks
 jupyter>=1.0
 ipykernel>=6.25
+
+# Interactive web app
+streamlit>=1.30
