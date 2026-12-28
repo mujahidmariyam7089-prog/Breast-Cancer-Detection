@@ -258,3 +258,9 @@ On first launch on a fresh clone (or Streamlit Community Cloud), `app.py` automa
 - **Kaggle mirror:** `awsaf49/cbis-ddsm-breast-cancer-image-dataset`.
 - **Libraries:** PyTorch, timm (pretrained backbones), albumentations, scikit-learn, pytorch-grad-cam.
 
+## License
+
+- **Code:** [MIT License](LICENSE).
+- **Dataset:** CBIS-DDSM follows its own license (TCIA / NCI).
+- **Pretrained weights:** follow the licenses of their respective sources (via timm).
+
