@@ -49,36 +49,78 @@ def main(args):
         print("  ", c.relative_to(ROOT))
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    val_ds = CBISDDSMDataset(args.split_file, args.data_root, "val", resize_mode="stretch")
-    test_ds = CBISDDSMDataset(args.split_file, args.data_root, "test", resize_mode="stretch")
-    yv, yt = val_ds.df["label"].values, test_ds.df["label"].values
+    ds_cache = {}
+    ref_yv = None
+    ref_yt = None
+    ref_val_patients = None
+    ref_test_patients = None
+
+    def get_pair(img_size, resize_mode, use_clahe):
+        key = (img_size, resize_mode, use_clahe)
+        if key not in ds_cache:
+            ds_cache[key] = (
+                CBISDDSMDataset(
+                    args.split_file, args.data_root, "val",
+                    target_size=(img_size, img_size), resize_mode=resize_mode, use_clahe=use_clahe,
+                ),
+                CBISDDSMDataset(
+                    args.split_file, args.data_root, "test",
+                    target_size=(img_size, img_size), resize_mode=resize_mode, use_clahe=use_clahe,
+                ),
+            )
+        return ds_cache[key]
 
     val_all, test_all = [], []
     for c in ckpts:
         ck = torch.load(c, map_location=device, weights_only=False)
         cfg = ck.get("config", {})
-        if cfg.get("resize_mode", "stretch") != "stretch":
-            raise SystemExit(f"{c.name}: trained with resize_mode={cfg.get('resize_mode')}, expected stretch")
-        model = get_model(model_type="transfer", backbone=cfg.get("backbone", "efficientnet_b0"),
-                          num_classes=2, pretrained=False, freeze_backbone=False,
-                          dropout=cfg.get("dropout", 0.3)).to(device)
+        img_size = int(cfg.get("img_size", 224))
+        resize_mode = cfg.get("resize_mode", "stretch")
+        use_clahe = bool(cfg.get("clahe", False))
+        model_type = cfg.get("model_type", "transfer")
+
+        val_ds, test_ds = get_pair(img_size, resize_mode, use_clahe)
+        if ref_yv is None:
+            ref_yv = val_ds.df["label"].values
+            ref_yt = test_ds.df["label"].values
+            ref_val_patients = val_ds.df["patient_id"].values
+            ref_test_patients = test_ds.df["patient_id"].values
+
+        model = get_model(
+            model_type=model_type,
+            backbone=cfg.get("backbone", "efficientnet_b0"),
+            num_classes=cfg.get("num_classes", 2),
+            pretrained=False,
+            freeze_backbone=False,
+            dropout=cfg.get("dropout", 0.3),
+        ).to(device)
         model.load_state_dict(ck["model_state_dict"])
         model.eval()
         pv, pt = predict(model, val_ds, device, True), predict(model, test_ds, device, True)
         val_all.append(pv)
         test_all.append(pt)
-        print(f"{c.parent.parent.name}: val AUC {roc_auc_score(yv, pv):.3f} | test AUC {roc_auc_score(yt, pt):.3f}  (with flip)")
+        label = c.parent.parent.name if "exp_" in c.parent.parent.name else c.parent.name
+        print(
+            f"{label} ({model_type}, {img_size}px, {resize_mode}, clahe={use_clahe}): "
+            f"val AUC {roc_auc_score(ref_yv, pv):.3f} | test AUC {roc_auc_score(ref_yt, pt):.3f}  (with flip)"
+        )
 
     pv, pt = np.mean(val_all, axis=0), np.mean(test_all, axis=0)
-    print(f"\nENSEMBLE + flip: val AUC {roc_auc_score(yv, pv):.3f} | test AUC {roc_auc_score(yt, pt):.3f}")
-    print("(On Kaggle this gave val 0.814 | test 0.792; tiny differences are normal.)")
+    print(f"\nENSEMBLE + flip: val AUC {roc_auc_score(ref_yv, pv):.3f} | test AUC {roc_auc_score(ref_yt, pt):.3f}")
 
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(out, val=pv, test=pt, yv=yv, yt=yt,
-             val_patients=val_ds.df["patient_id"].values,
-             test_patients=test_ds.df["patient_id"].values,
-             val_each=np.array(val_all), test_each=np.array(test_all))
+    np.savez(
+        out,
+        val=pv,
+        test=pt,
+        yv=ref_yv,
+        yt=ref_yt,
+        val_patients=ref_val_patients,
+        test_patients=ref_test_patients,
+        val_each=np.array(val_all),
+        test_each=np.array(test_all),
+    )
     print(f"Saved: {out}")
 
 

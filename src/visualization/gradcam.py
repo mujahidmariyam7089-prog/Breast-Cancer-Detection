@@ -95,9 +95,15 @@ def main(args):
     ).to(device)
     model.load_state_dict(ckpt["model_state_dict"])
     model.eval()
-    print(f"Loaded {cfg.get('backbone')} from epoch {ckpt.get('epoch', 0) + 1}")
+    img_size = int(cfg.get("img_size", 224))
+    resize_mode = cfg.get("resize_mode", "stretch")
+    use_clahe = bool(cfg.get("clahe", False))
+    print(f"Loaded {cfg.get('backbone')} from epoch {ckpt.get('epoch', 0) + 1} ({img_size}px, {resize_mode}, clahe={use_clahe})")
 
-    ds = CBISDDSMDataset(args.split_file, args.data_root, "test", resize_mode=cfg.get("resize_mode", "stretch"))
+    ds = CBISDDSMDataset(
+        args.split_file, args.data_root, "test",
+        target_size=(img_size, img_size), resize_mode=resize_mode, use_clahe=use_clahe,
+    )
 
     # 1) predictions for the whole test set
     probs, labels = [], []
@@ -114,48 +120,50 @@ def main(args):
     mean = np.array(IMAGENET_MEAN).reshape(1, 1, 3)
     std = np.array(IMAGENET_STD).reshape(1, 1, 3)
 
-    def cams_for(indices):
-        results = []
-        with GradCAM(model=model, target_layers=[layer]) as cam:
+    def to_rgb(chw):
+        img = np.transpose(chw, (1, 2, 0)) * std + mean
+        return np.clip(img, 0, 1).astype(np.float32)
+
+    with GradCAM(model=model, target_layers=[layer]) as cam:
+        def cams_for(indices):
+            results = []
             for s in range(0, len(indices), 8):
                 chunk = indices[s:s + 8]
                 x = torch.stack([ds[j][0] for j in chunk]).to(device)
                 maps = cam(input_tensor=x, targets=[ClassifierOutputTarget(1)] * len(chunk))
                 results.extend(zip(chunk, x.cpu().numpy(), maps))
-        return results
+            return results
 
-    def to_rgb(chw):
-        img = np.transpose(chw, (1, 2, 0)) * std + mean
-        return np.clip(img, 0, 1).astype(np.float32)
+        # 2) figure: 4 groups x k examples (crop + heatmap overlay)
+        chosen = pick_examples(probs, labels, args.k, args.threshold, args.select, args.seed)
+        k = args.k
+        fig, axes = plt.subplots(4, 2 * k, figsize=(3.0 * 2 * k, 3.2 * 4))
+        for ax in axes.ravel():
+            ax.axis("off")
+        for r, (name, idx) in enumerate(chosen.items()):
+            fig.text(0.005, 1 - (r + 0.5) / 4, name, rotation=90, va="center", ha="left", fontsize=10)
+            for c, (j, chw, cam_map) in enumerate(cams_for(idx)):
+                rgb = to_rgb(chw)
+                axes[r, 2 * c].imshow(rgb)
+                axes[r, 2 * c].set_title("crop", fontsize=8)
+                axes[r, 2 * c + 1].imshow(show_cam_on_image(rgb, cam_map, use_rgb=True, image_weight=0.5))
+                axes[r, 2 * c + 1].set_title(f"p(malignant)={probs[j]:.2f}", fontsize=8)
+        plt.tight_layout(rect=(0.02, 0, 1, 1))
+        out = Path(args.output_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        fig_path = out / "gradcam_grid.png"
+        plt.savefig(fig_path, dpi=130)
+        print(f"Saved figure: {fig_path}")
 
-    # 2) figure: 4 groups x k examples (crop + heatmap overlay)
-    chosen = pick_examples(probs, labels, args.k, args.threshold, args.select, args.seed)
-    k = args.k
-    fig, axes = plt.subplots(4, 2 * k, figsize=(3.0 * 2 * k, 3.2 * 4))
-    for ax in axes.ravel():
-        ax.axis("off")
-    for r, (name, idx) in enumerate(chosen.items()):
-        fig.text(0.005, 1 - (r + 0.5) / 4, name, rotation=90, va="center", ha="left", fontsize=10)
-        for c, (j, chw, cam_map) in enumerate(cams_for(idx)):
-            rgb = to_rgb(chw)
-            axes[r, 2 * c].imshow(rgb)
-            axes[r, 2 * c].set_title("crop", fontsize=8)
-            axes[r, 2 * c + 1].imshow(show_cam_on_image(rgb, cam_map, use_rgb=True, image_weight=0.5))
-            axes[r, 2 * c + 1].set_title(f"p(malignant)={probs[j]:.2f}", fontsize=8)
-    plt.tight_layout(rect=(0.02, 0, 1, 1))
-    out = Path(args.output_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    fig_path = out / "gradcam_grid.png"
-    plt.savefig(fig_path, dpi=130)
-    print(f"Saved figure: {fig_path}")
-
-    # 3) quick numeric check: does the heatmap concentrate on the image border?
-    rng = np.random.default_rng(args.seed)
-    sample = rng.permutation(len(ds))[:args.n_stat].tolist()
-    fracs = [edge_fraction(m) for _, _, m in cams_for(sample)]
-    print(f"\nBorder check on {len(sample)} random test images:")
-    print(f"  Mean share of heatmap in the outer 20% frame: {np.nanmean(fracs):.2f}")
-    print("  (a perfectly flat heatmap would give about 0.64; much higher means the model leans on the edges)")
+        # 3) quick numeric check: does the heatmap concentrate on the image border?
+        rng = np.random.default_rng(args.seed)
+        sample = rng.permutation(len(ds))[:args.n_stat].tolist()
+        stat_cams = cams_for(sample)
+        fracs = [edge_fraction(m) for _, _, m in stat_cams]
+        expected_flat = edge_fraction(np.ones_like(stat_cams[0][2])) if stat_cams else float("nan")
+        print(f"\nBorder check on {len(sample)} random test images:")
+        print(f"  Mean share of heatmap in the outer 20% frame: {np.nanmean(fracs):.2f}")
+        print(f"  (a perfectly flat heatmap at {img_size}x{img_size} gives about {expected_flat:.2f}; much higher means the model leans on the edges)")
 
 
 if __name__ == "__main__":

@@ -20,58 +20,61 @@ from tqdm import tqdm
 import sys
 sys.path.append(str(Path(__file__).parent.parent))
 
+from torch.utils.data import DataLoader
 from models.baseline_cnn import get_model
-from data.dataset import get_dataloaders, CBISDDSMDataset
+from data.dataset import CBISDDSMDataset
+from evaluation.threshold_analysis import cluster_bootstrap
 
 
-def bootstrap_ci(y_true, y_pred, y_prob, metric_fn, n_bootstrap=1000, confidence=0.95):
-    """Compute bootstrapped confidence interval for a metric."""
-    np.random.seed(42)
-    n = len(y_true)
+def patient_bootstrap_ci(y_true, y_pred, y_prob, patient_ids, metric_fn, n_bootstrap=1000, confidence=0.95, seed=42):
+    """Resample whole patients (with all their images) for honest CIs."""
+    rng = np.random.default_rng(seed)
+    groups = {}
+    for i, g in enumerate(patient_ids):
+        groups.setdefault(g, []).append(i)
+    members = [np.array(v) for v in groups.values()]
+
     boot_scores = []
-
     for _ in range(n_bootstrap):
-        indices = np.random.choice(n, n, replace=True)
-        try:
-            score = metric_fn(y_true[indices], y_pred[indices], y_prob[indices])
-            boot_scores.append(score)
-        except:
-            pass
+        pick = rng.integers(0, len(members), len(members))
+        idx = np.concatenate([members[j] for j in pick])
+        yb = y_true[idx]
+        if yb.min() == yb.max():
+            continue
+        boot_scores.append(metric_fn(yb, y_pred[idx], y_prob[idx]))
 
     if not boot_scores:
         return None, None
 
     alpha = (1 - confidence) / 2
-    lower = np.percentile(boot_scores, 100 * alpha)
-    upper = np.percentile(boot_scores, 100 * (1 - alpha))
-    return lower, upper
+    return float(np.percentile(boot_scores, 100 * alpha)), float(np.percentile(boot_scores, 100 * (1 - alpha)))
 
 
 def sensitivity(y_true, y_pred, y_prob):
     """Sensitivity (recall for positive class)."""
-    tn, fp, fn, tp = confusion_matrix(y_true, y_pred).ravel()
-    return tp / (tp + fn) if (tp + fn) > 0 else 0
+    tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+    return tp / (tp + fn) if (tp + fn) > 0 else 0.0
 
 
 def specificity(y_true, y_pred, y_prob):
     """Specificity (recall for negative class)."""
-    tn, fp, fn, tp = confusion_matrix(y_true, y_pred).ravel()
-    return tn / (tn + fp) if (tn + fp) > 0 else 0
+    tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+    return tn / (tn + fp) if (tn + fp) > 0 else 0.0
 
 
 def ppv(y_true, y_pred, y_prob):
     """Positive predictive value."""
-    tn, fp, fn, tp = confusion_matrix(y_true, y_pred).ravel()
-    return tp / (tp + fp) if (tp + fp) > 0 else 0
+    tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+    return tp / (tp + fp) if (tp + fp) > 0 else 0.0
 
 
 def npv(y_true, y_pred, y_prob):
     """Negative predictive value."""
-    tn, fp, fn, tp = confusion_matrix(y_true, y_pred).ravel()
-    return tn / (tn + fn) if (tn + fn) > 0 else 0
+    tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+    return tn / (tn + fn) if (tn + fn) > 0 else 0.0
 
 
-def evaluate_model(model, loader, device, threshold=0.5):
+def evaluate_model(model, loader, device, patient_ids=None, threshold=0.5):
     """Run evaluation and return all metrics."""
     model.eval()
     all_probs = []
@@ -108,23 +111,30 @@ def evaluate_model(model, loader, device, threshold=0.5):
     }
 
     # Confusion matrix
-    cm = confusion_matrix(all_labels, all_preds)
+    cm = confusion_matrix(all_labels, all_preds, labels=[0, 1])
     metrics['confusion_matrix'] = cm.tolist()
     metrics['tn'], metrics['fp'], metrics['fn'], metrics['tp'] = cm.ravel()
 
-    # Bootstrapped CIs
-    print("Computing bootstrapped CIs (1000 iterations)...")
-    ci_metrics = {}
+    # Patient-level cluster bootstrapped CIs
+    if patient_ids is None:
+        patient_ids = np.arange(len(all_labels))
+        metrics['ci_method'] = 'image_bootstrap'
+    else:
+        metrics['ci_method'] = 'patient_cluster_bootstrap'
+
+    print(f"Computing bootstrapped CIs ({metrics['ci_method']}, 1000 iterations)...")
+    auc_ci, rate_cis = cluster_bootstrap(all_labels, all_probs, patient_ids, [threshold], n_boot=1000)
+    ci_metrics = {
+        'roc_auc_ci_lower': auc_ci[0],
+        'roc_auc_ci_upper': auc_ci[1],
+    }
+    for name in ('sensitivity', 'specificity', 'ppv', 'npv'):
+        ci_metrics[f'{name}_ci_lower'], ci_metrics[f'{name}_ci_upper'] = rate_cis[0][name]
     for name, fn in [
-        ('roc_auc', lambda y, p, pr: roc_auc_score(y, pr)),
         ('accuracy', lambda y, p, pr: accuracy_score(y, p)),
         ('balanced_accuracy', lambda y, p, pr: balanced_accuracy_score(y, p)),
-        ('sensitivity', sensitivity),
-        ('specificity', specificity),
-        ('ppv', ppv),
-        ('npv', npv),
     ]:
-        lower, upper = bootstrap_ci(all_labels, all_preds, all_probs, fn)
+        lower, upper = patient_bootstrap_ci(all_labels, all_preds, all_probs, patient_ids, fn)
         if lower is not None:
             ci_metrics[f'{name}_ci_lower'] = lower
             ci_metrics[f'{name}_ci_upper'] = upper
@@ -237,18 +247,35 @@ def main(args):
     model.load_state_dict(checkpoint['model_state_dict'])
     print(f"Loaded model from epoch {checkpoint.get('epoch', '?')}")
 
-    # Data
-    _, _, test_loader = get_dataloaders(
+    # Data (read preprocessing config from checkpoint; fall back to CLI defaults)
+    img_size = int(args.img_size if args.img_size is not None else config.get("img_size", 224))
+    resize_mode = config.get("resize_mode", "stretch")
+    use_clahe = bool(config.get("clahe", False))
+    print(f"Input config: {img_size}x{img_size}, resize_mode={resize_mode}, clahe={use_clahe}")
+
+    test_ds = CBISDDSMDataset(
         split_file=args.split_file,
         data_root=args.data_root,
+        split="test",
+        target_size=(img_size, img_size),
+        resize_mode=resize_mode,
+        use_clahe=use_clahe,
+    )
+    test_loader = DataLoader(
+        test_ds,
         batch_size=args.batch_size,
+        shuffle=False,
         num_workers=args.num_workers,
-        target_size=(args.img_size, args.img_size),
-        resize_mode=config.get("resize_mode", "stretch"),
+        pin_memory=torch.cuda.is_available(),
     )
 
     # Evaluate
-    metrics, y_true, y_pred, y_prob, paths = evaluate_model(model, test_loader, device)
+    metrics, y_true, y_pred, y_prob, paths = evaluate_model(
+        model, test_loader, device, patient_ids=test_ds.df["patient_id"].values, threshold=args.threshold
+    )
+    metrics["eval_img_size"] = img_size
+    metrics["eval_resize_mode"] = resize_mode
+    metrics["eval_use_clahe"] = use_clahe
 
     # Save metrics
     output_dir = Path(args.output_dir)
@@ -299,7 +326,8 @@ if __name__ == "__main__":
     parser.add_argument("--model_path", type=str, required=True)
     parser.add_argument("--split_file", type=str, default="splits/patient_splits.csv")
     parser.add_argument("--data_root", type=str, default="data/cbis-ddsm")
-    parser.add_argument("--img_size", type=int, default=224)
+    parser.add_argument("--img_size", type=int, default=None, help="Override checkpoint img_size")
+    parser.add_argument("--threshold", type=float, default=0.5)
     parser.add_argument("--batch_size", type=int, default=32)
     parser.add_argument("--num_workers", type=int, default=0)
     parser.add_argument("--output_dir", type=str, default="outputs/figures/evaluation")

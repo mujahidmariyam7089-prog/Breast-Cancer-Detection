@@ -4,6 +4,7 @@ Stage 4a: PyTorch Dataset for CBIS-DDSM cropped lesion images.
 Save as:  src/data/dataset.py   (replaces the old version)
 Smoke test from the project root:  py src/data/dataset.py
 """
+import random
 from pathlib import Path
 from typing import Callable, Optional, Tuple
 
@@ -35,10 +36,12 @@ class CBISDDSMDataset(Dataset):
         target_size: Tuple[int, int] = (224, 224),
         image_col: str = "image_path",
         resize_mode: str = "stretch",
+        use_clahe: bool = False,
     ):
         assert split in ("train", "val", "test"), f"Unknown split: {split}"
         assert resize_mode in ("stretch", "pad"), f"Unknown resize_mode: {resize_mode}"
         self.resize_mode = resize_mode
+        self.use_clahe = use_clahe
         self.split = split
         self.target_size = target_size
         self.data_root = Path(data_root)
@@ -64,13 +67,20 @@ class CBISDDSMDataset(Dataset):
                     A.PadIfNeeded(min_height=h, min_width=w, border_mode=cv2.BORDER_CONSTANT, fill=0)]
         return [A.Resize(h, w)]
 
+    def _pre_steps(self):
+        steps = []
+        if self.use_clahe:
+            steps.append(A.CLAHE(clip_limit=2.0, tile_grid_size=(8, 8), p=1.0))
+        return steps
+
     def _default_transforms(self):
         if self.split == "train":
             return A.Compose([
+                *self._pre_steps(),
                 *self._resize_steps(),
                 A.HorizontalFlip(p=0.5),
                 A.Affine(scale=(0.9, 1.1), translate_percent=(-0.05, 0.05),
-                         rotate=(-15, 15), p=0.5),
+                         rotate=(-15, 15), border_mode=cv2.BORDER_REFLECT_101, p=0.5),
                 A.RandomBrightnessContrast(brightness_limit=0.2, contrast_limit=0.2, p=0.3),
                 A.GaussNoise(std_range=(0.02, 0.08), p=0.2),
                 A.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
@@ -78,6 +88,7 @@ class CBISDDSMDataset(Dataset):
             ])
         # validation / test: no random augmentation
         return A.Compose([
+            *self._pre_steps(),
             *self._resize_steps(),
             A.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
             ToTensorV2(),
@@ -102,6 +113,12 @@ class CBISDDSMDataset(Dataset):
         return image, label, rel_path
 
 
+def _seed_worker(worker_id):
+    worker_seed = torch.initial_seed() % 2**32
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)
+
+
 def get_dataloaders(
     split_file=DEFAULT_SPLIT_FILE,
     data_root=DEFAULT_DATA_ROOT,
@@ -109,16 +126,26 @@ def get_dataloaders(
     num_workers: int = 0,
     target_size: Tuple[int, int] = (224, 224),
     resize_mode: str = "stretch",
+    use_clahe: bool = False,
+    seed: Optional[int] = None,
 ):
     """Create train / val / test dataloaders."""
     pin = torch.cuda.is_available()
-    train_ds = CBISDDSMDataset(split_file, data_root, "train", target_size=target_size, resize_mode=resize_mode)
-    val_ds = CBISDDSMDataset(split_file, data_root, "val", target_size=target_size, resize_mode=resize_mode)
-    test_ds = CBISDDSMDataset(split_file, data_root, "test", target_size=target_size, resize_mode=resize_mode)
+    ds_kw = dict(target_size=target_size, resize_mode=resize_mode, use_clahe=use_clahe)
+    train_ds = CBISDDSMDataset(split_file, data_root, "train", **ds_kw)
+    val_ds = CBISDDSMDataset(split_file, data_root, "val", **ds_kw)
+    test_ds = CBISDDSMDataset(split_file, data_root, "test", **ds_kw)
 
     kw = dict(batch_size=batch_size, num_workers=num_workers, pin_memory=pin)
+    train_kw = dict(kw)
+    if seed is not None:
+        g = torch.Generator()
+        g.manual_seed(seed)
+        train_kw["generator"] = g
+        if num_workers > 0:
+            train_kw["worker_init_fn"] = _seed_worker
     return (
-        DataLoader(train_ds, shuffle=True, **kw),
+        DataLoader(train_ds, shuffle=True, **train_kw),
         DataLoader(val_ds, shuffle=False, **kw),
         DataLoader(test_ds, shuffle=False, **kw),
     )

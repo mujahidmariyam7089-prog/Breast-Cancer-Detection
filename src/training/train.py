@@ -54,7 +54,7 @@ class EarlyStopping:
         return self.early_stop
 
 
-def train_one_epoch(model, loader, criterion, optimizer, device, scheduler=None):
+def train_one_epoch(model, loader, criterion, optimizer, device, scheduler=None, scaler=None, use_amp=False):
     """Train for one epoch."""
     model.train()
     total_loss = 0
@@ -67,14 +67,21 @@ def train_one_epoch(model, loader, criterion, optimizer, device, scheduler=None)
         labels = labels.to(device)
 
         optimizer.zero_grad()
-        outputs = model(images)
-        loss = criterion(outputs, labels)
-        loss.backward()
-        optimizer.step()
+        with torch.amp.autocast("cuda", enabled=use_amp):
+            outputs = model(images)
+            loss = criterion(outputs, labels)
+
+        if scaler is not None and use_amp:
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            loss.backward()
+            optimizer.step()
 
         total_loss += loss.item() * images.size(0)
 
-        probs = torch.softmax(outputs, dim=1)[:, 1].detach().cpu().numpy()
+        probs = torch.softmax(outputs.float(), dim=1)[:, 1].detach().cpu().numpy()
         preds = outputs.argmax(dim=1).detach().cpu().numpy()
 
         all_probs.extend(probs)
@@ -126,37 +133,43 @@ def validate(model, loader, criterion, device):
 
 
 def set_seed(seed):
-    """Fix random seeds (weight init, data order, augmentation). Not bit-exact on GPU."""
+    """Fix random seeds and cuDNN determinism settings."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
 
 
 def main(args):
     set_seed(args.seed)
     # Setup
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Device: {device}")
+    use_amp = bool(args.amp and device.type == "cuda")
+    print(f"Device: {device} (AMP: {use_amp})")
 
     # Output directory
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    run_name = f"{args.model_type}_{args.backbone}_{args.resize_mode}_s{args.seed}_{timestamp}"
+    tag = "simple" if args.model_type == "simple" else f"{args.model_type}_{args.backbone}"
+    clahe_tag = "_clahe" if args.clahe else ""
+    run_name = f"{tag}_{args.resize_mode}_{args.img_size}{clahe_tag}_s{args.seed}_{timestamp}"
     output_dir = Path(args.output_dir) / run_name
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # TensorBoard
     writer = SummaryWriter(log_dir=output_dir / "logs")
 
-    # Save config
-    config = vars(args)
-    config['device'] = str(device)
-    config['run_name'] = run_name
-    with open(output_dir / "config.json", 'w') as f:
+    # Save config (copy so args namespace is not mutated)
+    config = dict(vars(args))
+    config["device"] = str(device)
+    config["use_amp"] = use_amp
+    config["run_name"] = run_name
+    with open(output_dir / "config.json", "w") as f:
         json.dump(config, f, indent=2)
 
     # Data
-    print("\n📊 Loading data...")
+    print("\nLoading data...")
     train_loader, val_loader, test_loader = get_dataloaders(
         split_file=args.split_file,
         data_root=args.data_root,
@@ -164,10 +177,13 @@ def main(args):
         num_workers=args.num_workers,
         target_size=(args.img_size, args.img_size),
         resize_mode=args.resize_mode,
+        use_clahe=args.clahe,
+        seed=args.seed,
     )
 
     # Model
-    print(f"\n🏗️  Building model: {args.model_type} ({args.backbone})")
+    model_desc = "simple" if args.model_type == "simple" else f"{args.model_type} ({args.backbone})"
+    print(f"\nBuilding model: {model_desc}")
     model = get_model(
         model_type=args.model_type,
         backbone=args.backbone,
@@ -182,27 +198,34 @@ def main(args):
 
     # Loss, optimizer, scheduler
     criterion = nn.CrossEntropyLoss(label_smoothing=args.label_smoothing)
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
     optimizer = optim.AdamW(
-        model.parameters(),
+        trainable_params,
         lr=args.lr,
         weight_decay=args.weight_decay,
     )
 
-    scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(
-        optimizer, T_0=args.t0, T_mult=1, eta_min=args.min_lr
-    )
+    if args.scheduler == "cosine":
+        scheduler = optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=args.epochs, eta_min=args.min_lr
+        )
+    else:
+        scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(
+            optimizer, T_0=args.t0, T_mult=1, eta_min=args.min_lr
+        )
 
-    early_stopping = EarlyStopping(patience=args.patience, mode='max')
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp) if use_amp else None
+    early_stopping = EarlyStopping(patience=args.patience, mode="max")
 
     # Training loop
-    print(f"\n🚀 Starting training for {args.epochs} epochs...")
-    best_auc = 0
+    print(f"\nStarting training for {args.epochs} epochs (scheduler={args.scheduler})...")
+    best_auc = -1.0
 
     for epoch in range(args.epochs):
         print(f"\nEpoch {epoch+1}/{args.epochs}")
 
         train_loss, train_acc, train_bal_acc, train_auc = train_one_epoch(
-            model, train_loader, criterion, optimizer, device, scheduler
+            model, train_loader, criterion, optimizer, device, scheduler, scaler=scaler, use_amp=use_amp
         )
 
         val_loss, val_acc, val_bal_acc, val_auc = validate(
@@ -275,12 +298,13 @@ if __name__ == "__main__":
     parser.add_argument("--img_size", type=int, default=224)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--resize_mode", type=str, default="stretch", choices=["stretch", "pad"])
+    parser.add_argument("--clahe", action="store_true", help="Apply CLAHE contrast enhancement")
 
     # Model
     parser.add_argument("--model_type", type=str, default="transfer", choices=["simple", "transfer"])
     parser.add_argument("--backbone", type=str, default="resnet50")
     parser.add_argument("--num_classes", type=int, default=2)
-    parser.add_argument("--pretrained", action="store_true", default=True)
+    parser.add_argument("--pretrained", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--freeze_backbone", action="store_true")
     parser.add_argument("--dropout", type=float, default=0.3)
 
@@ -291,7 +315,9 @@ if __name__ == "__main__":
     parser.add_argument("--min_lr", type=float, default=1e-6)
     parser.add_argument("--weight_decay", type=float, default=1e-4)
     parser.add_argument("--label_smoothing", type=float, default=0.1)
+    parser.add_argument("--scheduler", type=str, default="cosine", choices=["cosine", "warm_restarts"])
     parser.add_argument("--t0", type=int, default=10)
+    parser.add_argument("--amp", action="store_true", help="Enable mixed precision on CUDA")
     parser.add_argument("--patience", type=int, default=15)
     parser.add_argument("--num_workers", type=int, default=0)
 

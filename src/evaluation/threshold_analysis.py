@@ -121,12 +121,20 @@ def main(args):
         dropout=cfg.get("dropout", 0.3),
     ).to(device)
     model.load_state_dict(ckpt["model_state_dict"])
-    print(f"Loaded {cfg.get('backbone')} from epoch {ckpt.get('epoch', 0) + 1}")
+    print(f"Loaded {cfg.get('model_type', 'transfer')} ({cfg.get('backbone')}) from epoch {ckpt.get('epoch', 0) + 1}")
 
     mode = cfg.get("resize_mode", "stretch")
-    print(f"Resize mode: {mode}")
-    val_ds = CBISDDSMDataset(args.split_file, args.data_root, "val", resize_mode=mode)
-    test_ds = CBISDDSMDataset(args.split_file, args.data_root, "test", resize_mode=mode)
+    img_size = int(cfg.get("img_size", 224))
+    use_clahe = bool(cfg.get("clahe", False))
+    print(f"Input config: {img_size}x{img_size}, resize_mode={mode}, clahe={use_clahe}")
+    val_ds = CBISDDSMDataset(
+        args.split_file, args.data_root, "val",
+        target_size=(img_size, img_size), resize_mode=mode, use_clahe=use_clahe,
+    )
+    test_ds = CBISDDSMDataset(
+        args.split_file, args.data_root, "test",
+        target_size=(img_size, img_size), resize_mode=mode, use_clahe=use_clahe,
+    )
     pv, yv = predict(model, val_ds, device)
     pt, yt = predict(model, test_ds, device)
     test_patients = test_ds.df["patient_id"].values
