@@ -49,6 +49,8 @@ outputs/figures/
 .env
 access_token
 
-
 # Local training runs and figures
 outputs/
+
+.streamlit/secrets.toml
+.pytest_cache/
